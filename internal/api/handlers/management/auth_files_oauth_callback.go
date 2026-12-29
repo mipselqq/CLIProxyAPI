@@ -157,6 +157,20 @@ func stopForwarderInstance(port int, forwarder *callbackForwarder) {
 	log.Infof("callback forwarder on port %d stopped", port)
 }
 
+func (h *Handler) startCodexCallbackForwarder() (*callbackForwarder, error) {
+	target, errTarget := h.managementCallbackURL("/codex/callback")
+	if errTarget != nil {
+		return nil, errTarget
+	}
+	siwc, errSIWC := h.managementCallbackURL("/v8/management/oauth/callback")
+	if errSIWC != nil {
+		return nil, errSIWC
+	}
+	return startCallbackForwarderWithTargetResolver(codexCallbackPort, "codex", func(req *http.Request) string {
+		return h.resolveCodexCallbackForwardTarget(req, target, siwc)
+	})
+}
+
 func (h *Handler) resolveCodexCallbackForwardTarget(r *http.Request, codexTargetURL, siwcTargetURL string) string {
 	if r != nil && r.URL != nil {
 		if state := strings.TrimSpace(r.URL.Query().Get("state")); state != "" {

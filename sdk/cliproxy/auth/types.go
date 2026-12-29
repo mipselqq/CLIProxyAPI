@@ -1312,16 +1312,17 @@ func isCodexClientRequestWithExtra(ctx context.Context, extra []string, checkGin
 	return false
 }
 
-// IsCodexUseSIWCForRequest reports whether a request should use the nested SIWC credential section.
-// Requests from Codex clients ignore use_siwc and always use non-SIWC credentials.
+func IsChatGPTLogin(auth *Auth) bool {
+	baseauth.MetadataMu.RLock()
+	defer baseauth.MetadataMu.RUnlock()
+	return isCodexUseSIWCLocked(auth) && auth.Metadata["login_method"] == "chatgpt"
+}
+
 func IsCodexUseSIWCForRequest(ctx context.Context, a *Auth, clientHeaders ...http.Header) bool {
 	if !IsCodexUseSIWC(a) {
 		return false
 	}
-	if IsCodexClientRequest(ctx, clientHeaders...) {
-		return false
-	}
-	return true
+	return !IsCodexClientRequest(ctx, clientHeaders...) || IsChatGPTLogin(a)
 }
 
 // SupportsCodexVideo checks static routing eligibility. Actual app entitlement

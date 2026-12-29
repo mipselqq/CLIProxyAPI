@@ -248,6 +248,26 @@ with `saved`, `adopted`, and recovery status fields.
 Import uses `POST /v8/management/oauth/import?provider=vertex`. The `provider`
 query parameter is required; Vertex is currently the supported import provider.
 
+### Standalone ChatGPT sign-in
+
+`POST /v8/management/oauth/chatgpt?is_webui=true` starts a five-minute
+direct subscription-sharing login. It does not need a Codex account. The
+management key is required. The returned `flow` is `chatgpt`. The dynamic
+registration requests the name `T3 Code`; the grant is held by CLIProxyAPI,
+not the desktop application. The loopback callback uses the existing port
+1455. Omit `is_webui` to submit the full callback manually as described below.
+The same status and cancellation endpoints apply to both flows.
+
+The new `chatgpt-*.json` file joins the Codex pool with `login_method=chatgpt`.
+Only its nested grant is used, including for Codex clients. Hub usage reads
+return observed quota windows when available. Otherwise `estimated: true`
+means 1% remaining, or 0% during a quota rejection, not a measured balance.
+The direct grant is never forwarded to the Codex usage or reset-credit APIs.
+
+To build the panel for the pinned Management Center v1.29.6 asset, run
+`node scripts/chatgpt-panel.mjs original.html > management.html` using distinct
+input and output files. This adds ChatGPT under the other OAuth login methods.
+
 ### Sign in with ChatGPT (SIWC) binding
 
 SIWC is a second credential partition of an existing Codex credential, not a new
@@ -344,9 +364,8 @@ For Codex entries, `GET /credentials` includes these non-secret summary fields:
 | `recovery_hint` | optional string | Operator guidance explaining instance-scoped OAuth recovery when `requires_sign_in` is true. |
 | `renewal_event` | optional object | Deduplicated structured event (`renewal_sign_in_required`) for terminal renewal failures. |
 
-The v0 callback and credential-list contracts are unchanged. SIWC activation,
-unbinding, and standalone SIWC credential creation are not separate management
-operations in this release.
+The v0 callback and credential-list contracts are unchanged. Binding remains
+separate from standalone ChatGPT sign-in.
 
 ## Session affinity release
 

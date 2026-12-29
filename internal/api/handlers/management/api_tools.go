@@ -132,6 +132,21 @@ func (h *Handler) APICall(c *gin.Context) {
 
 	authIndex := firstNonEmptyString(body.AuthIndexSnake, body.AuthIndexCamel, body.AuthIndexPascal)
 	auth := h.authByIndex(authIndex)
+	if method == http.MethodGet && coreauth.IsChatGPTLogin(auth) {
+		switch urlStr {
+		case "https://chatgpt.com/backend-api/wham/usage":
+			usage, errMarshal := json.Marshal(auth.ChatGPTUsage(time.Now()))
+			if errMarshal != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encode usage"})
+				return
+			}
+			c.JSON(http.StatusOK, apiCallResponse{StatusCode: http.StatusOK, Body: string(usage)})
+			return
+		case "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits":
+			c.JSON(http.StatusOK, apiCallResponse{StatusCode: http.StatusOK, Body: `{"credits":[]}`})
+			return
+		}
+	}
 
 	reqHeaders := body.Header
 	if reqHeaders == nil {

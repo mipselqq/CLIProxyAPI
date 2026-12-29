@@ -1562,7 +1562,7 @@ type SessionTokenExpiry struct {
 // credential. Older tokenless projections may only have an expiry field.
 func (a *Auth) SessionTokenExpiry() SessionTokenExpiry {
 	active, _ := a.AccessTokenExpirationTime()
-	if IsCodexUseSIWC(a) {
+	if IsCodexUseSIWC(a) && !IsChatGPTLogin(a) {
 		outer, _ := a.OuterAccessTokenExpirationTime()
 		return SessionTokenExpiry{active: active, outer: outer, useSIWC: true}
 	}

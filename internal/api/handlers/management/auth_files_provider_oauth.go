@@ -327,22 +327,8 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 	callbackPort := codexCallbackPort
 	var forwarder *callbackForwarder
 	if isWebUI {
-		targetURL, errTarget := h.managementCallbackURL("/codex/callback")
-		if errTarget != nil {
-			log.WithError(errTarget).Error("failed to compute codex callback target")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
-			return
-		}
-		siwcTargetURL, errSIWCTarget := h.managementCallbackURL("/v8/management/oauth/callback")
-		if errSIWCTarget != nil {
-			log.WithError(errSIWCTarget).Error("failed to compute SIWC callback target")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
-			return
-		}
 		var errStart error
-		if forwarder, errStart = startCallbackForwarderWithTargetResolver(callbackPort, "codex", func(r *http.Request) string {
-			return h.resolveCodexCallbackForwardTarget(r, targetURL, siwcTargetURL)
-		}); errStart != nil {
+		if forwarder, errStart = h.startCodexCallbackForwarder(); errStart != nil {
 			log.WithError(errStart).Error("failed to start codex callback forwarder")
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start callback server"})
 			return

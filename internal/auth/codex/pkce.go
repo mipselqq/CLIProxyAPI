@@ -16,8 +16,15 @@ import (
 // SHA256 code challenge, as specified in RFC 7636. This is a critical security
 // feature for the OAuth 2.0 authorization code flow.
 func GeneratePKCECodes() (*PKCECodes, error) {
-	// Generate code verifier: 43-128 characters, URL-safe
-	codeVerifier, err := generateCodeVerifier()
+	return generatePKCECodes(96)
+}
+
+func GenerateChatGPTPKCECodes() (*PKCECodes, error) {
+	return generatePKCECodes(64)
+}
+
+func generatePKCECodes(size int) (*PKCECodes, error) {
+	codeVerifier, err := generateCodeVerifier(size)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate code verifier: %w", err)
 	}
@@ -35,9 +42,8 @@ func GeneratePKCECodes() (*PKCECodes, error) {
 // as the code verifier in the PKCE flow. The verifier is a high-entropy string
 // that is later used to prove possession of the client that initiated the
 // authorization request.
-func generateCodeVerifier() (string, error) {
-	// Generate 96 random bytes (will result in 128 base64 characters)
-	bytes := make([]byte, 96)
+func generateCodeVerifier(size int) (string, error) {
+	bytes := make([]byte, size)
 	_, err := rand.Read(bytes)
 	if err != nil {
 		return "", fmt.Errorf("failed to generate random bytes: %w", err)

@@ -18,6 +18,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
+	sdkauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/proxyutil"
 	log "github.com/sirupsen/logrus"
@@ -38,6 +39,7 @@ type siwcBindSession struct {
 	owner         *Handler
 	manager       *coreauth.Manager
 	service       siwcOAuthService
+	chatGPT       *sdkauth.ChatGPTLogin
 	targetID      string
 	epoch         uint64
 	accountID     string
@@ -339,6 +341,39 @@ func (h *Handler) StartSIWCBind(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "url": authURL, "state": state, "flow": "siwc_bind", "expires_in": int(siwcBindTTL.Seconds())})
 }
 
+func (h *Handler) StartChatGPTLogin(c *gin.Context) {
+	cfg := h.configSnapshot()
+	if cfg == nil || h.authManager == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth manager unavailable"})
+		return
+	}
+	login, errLogin := sdkauth.NewChatGPTLogin(cfg, nil)
+	if errLogin != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to initialize ChatGPT sign-in"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(PopulateAuthContext(context.Background(), c), siwcBindTTL)
+	flow := &siwcBindSession{owner: h, manager: h.authManager, chatGPT: login, redirect: codex.SIWCRedirectURI, ctx: ctx, cancel: cancel}
+	if !oauthSessions.registerSIWC(login.State, flow) {
+		cancel()
+		c.JSON(http.StatusConflict, gin.H{"error": "another ChatGPT sign-in is pending"})
+		return
+	}
+	if isWebUIRequest(c) {
+		forwarder, errStart := h.startCodexCallbackForwarder()
+		if errStart != nil {
+			flow.mu.Lock()
+			flow.fail(login.State, "callback server unavailable")
+			flow.mu.Unlock()
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
+			return
+		}
+		context.AfterFunc(ctx, func() { stopCallbackForwarderInstance(codexCallbackPort, forwarder) })
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{"status": "ok", "url": login.URL, "state": login.State, "flow": "chatgpt", "expires_in": int(siwcBindTTL.Seconds())})
+}
+
 func (s *oauthSessionStore) registerSIWC(state string, flow *siwcBindSession) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -468,7 +503,7 @@ func (h *Handler) handleOAuthCallbackV8(c *gin.Context, req siwcCallbackRequest)
 			c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "SIWC callback requires code and client_id"})
 			return
 		}
-		if issuedClientID == "" || issuedClientID == codex.SIWCDynamicClientID {
+		if issuedClientID == "" || issuedClientID == codex.SIWCDynamicClientID || (flow.chatGPT != nil && !strings.HasPrefix(issuedClientID, "oaiapp_")) {
 			c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "SIWC callback requires an issued client_id"})
 			return
 		}
@@ -500,6 +535,25 @@ func (flow *siwcBindSession) fail(state, message string) {
 
 func (flow *siwcBindSession) exchange(state, code, clientID string) {
 	defer close(flow.exchangeDone)
+	if flow.chatGPT != nil {
+		record, errExchange := flow.chatGPT.Exchange(flow.ctx, state, code, clientID)
+		flow.mu.Lock()
+		defer flow.mu.Unlock()
+		defer flow.cancel()
+		if !oauthSessions.claimSIWCCommit(state, flow) {
+			return
+		}
+		if errExchange != nil {
+			flow.fail(state, errExchange.Error())
+			return
+		}
+		if _, errSave := flow.owner.saveTokenRecord(flow.ctx, record); errSave != nil {
+			flow.fail(state, "failed to save ChatGPT account")
+			return
+		}
+		CompleteOAuthSession(state)
+		return
+	}
 	// Copy under the gate so cancellation and terminal cleanup cannot race PKCE use.
 	flow.mu.Lock()
 	pkce := flow.pkce
