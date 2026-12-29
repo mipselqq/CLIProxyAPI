@@ -30,7 +30,6 @@ func NewChatGPTLogin(cfg *config.Config, client *http.Client) (*ChatGPTLogin, er
 	if settings == nil {
 		settings = &config.Config{}
 	}
-	settings.Codex.SignInWithChatGPTIdentifier = "T3 Code"
 	if client == nil {
 		client = util.SetProxy(&settings.SDKConfig, &http.Client{Timeout: 30 * time.Second})
 	}

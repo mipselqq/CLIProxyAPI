@@ -73,7 +73,7 @@ func TestChatGPTLoginDirectGrant(t *testing.T) {
 		t.Fatal(errParse)
 	}
 	query = parsed.Query()
-	if query.Get("agent_name_hint") != "T3 Code" || query.Get("client_id") != "dynamic_agent_client" || query.Get("scope") != codex.SIWCScope || query.Get("nonce") == "" || !strings.HasPrefix(query.Get("ext_agent_host_id"), "urn:uuid:") {
+	if query.Get("agent_name_hint") != codex.SIWCAgentNameHint || query.Get("client_id") != "dynamic_agent_client" || query.Get("scope") != codex.SIWCScope || query.Get("nonce") == "" || !strings.HasPrefix(query.Get("ext_agent_host_id"), "urn:uuid:") {
 		t.Fatal("invalid registration parameters")
 	}
 	if _, errState := login.Exchange(t.Context(), "wrong", "code", clientID); errState == nil {

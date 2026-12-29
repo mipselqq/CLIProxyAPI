@@ -252,9 +252,9 @@ query parameter is required; Vertex is currently the supported import provider.
 
 `POST /v8/management/oauth/chatgpt?is_webui=true` starts a five-minute
 direct subscription-sharing login. It does not need a Codex account. The
-management key is required. The returned `flow` is `chatgpt`. The dynamic
-registration requests the name `T3 Code`; the grant is held by CLIProxyAPI,
-not the desktop application. The loopback callback uses the existing port
+management key is required. The returned `flow` is `chatgpt`. Dynamic registration
+uses `upstream.codex.signin-with-chatgpt-identifier`, defaulting to `CLIProxyAPI`.
+The loopback callback uses the existing port
 1455. Omit `is_webui` to submit the full callback manually as described below.
 The same status and cancellation endpoints apply to both flows.
 

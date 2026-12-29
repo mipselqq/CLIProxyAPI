@@ -23,8 +23,8 @@ replace('function _ne(){let e=W.captureConnection();return{start:t=>e.post(`/oau
   'function _ne(standalone){let e=W.captureConnection();return{start:t=>standalone?e.post(`/oauth/chatgpt?is_webui=true`,{}):e.post(`/oauth/siwc/bind`,{name:t})');
 replace('t.flow!==`siwc_bind`', 't.flow!==(standalone?`chatgpt`:`siwc_bind`)');
 replace('title:r(`siwc.title`),caption:`Codex · ${r(`auth_login.method_browser`)}`',
-  'title:standalone?`ChatGPT`:r(`siwc.title`),caption:standalone?`T3 Code · ${r(`auth_login.method_browser`)}`:`Codex · ${r(`auth_login.method_browser`)}`');
+  'title:standalone?`ChatGPT`:r(`siwc.title`),caption:standalone?`CLIProxyAPI · ${r(`auth_login.method_browser`)}`:`Codex · ${r(`auth_login.method_browser`)}`');
 replace('children:r(`siwc.intro`)}),(0,V.jsx)(cle,{targets:a',
-  'children:standalone?(i.language.startsWith(`ru`)?`Добавить аккаунт ChatGPT в CLIProxyAPI без входа в Codex. При авторизации приложение будет указано как T3 Code.`:`Connect ChatGPT directly to CLIProxyAPI without Codex login. The authorization screen will name the app T3 Code.`):r(`siwc.intro`)}),!standalone&&(0,V.jsx)(cle,{targets:a');
+  'children:standalone?(i.language.startsWith(`ru`)?`Добавить аккаунт ChatGPT в CLIProxyAPI без входа в Codex.`:`Connect ChatGPT directly to CLIProxyAPI without Codex login.`):r(`siwc.intro`)}),!standalone&&(0,V.jsx)(cle,{targets:a');
 replace('children:r(`siwc.ok`)', 'children:standalone?(i.language.startsWith(`ru`)?`Аккаунт ChatGPT добавлен`:`ChatGPT account added`):r(`siwc.ok`)');
 process.stdout.write(html);
