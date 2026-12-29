@@ -261,7 +261,10 @@ The same status and cancellation endpoints apply to both flows.
 The new `chatgpt-*.json` file joins the Codex pool with `login_method=chatgpt`.
 Only its nested grant is used, including for Codex clients. Hub usage reads
 return observed quota windows when available. Otherwise `estimated: true`
-means 1% remaining, or 0% during a quota rejection, not a measured balance.
+means 1% remaining, or 0% after an explicit quota error such as
+`subscription_sharing_usage_limit_exceeded`. The 0% estimate survives routing
+cooldowns and restarts until this account completes a generation successfully.
+An ordinary 429, token count, or quota refresh does not change this estimate.
 The direct grant is never forwarded to the Codex usage or reset-credit APIs.
 
 To build the panel for the pinned Management Center v1.29.6 asset, run

@@ -2898,6 +2898,10 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 		auth.cooldownRecordedSeq > 0 && result.ExecutionSeq <= auth.cooldownRecordedSeq
 
 	isDisabled := auth.Disabled || auth.Status == StatusDisabled
+	retainCooldown := retainModelCooldown || retainAuthCooldown || retainCredentialRetry || retainCredentialQuota
+	if !isDisabled && (!result.Success || !retainCooldown) {
+		auth.recordChatGPTQuota(result)
+	}
 	if result.Success {
 		recoverySeq := result.ExecutionSeq
 		if recoverySeq == 0 && currentSeq != nil {
@@ -2905,7 +2909,7 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 		}
 		if result.OperatorVerify && result.CompletedResponse && !result.SkipQuotaObservation &&
 			!isDisabled && !wasTerminalUnauthorized &&
-			!retainModelCooldown && !retainAuthCooldown && !retainCredentialRetry && !retainCredentialQuota &&
+			!retainCooldown &&
 			auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) {
 			// A completed, operator-triggered account-pinned verify dispatched after the
 			// credential_quota cooldown was recorded proves the quota is available again.
@@ -2915,7 +2919,7 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 				auth.quotaResetSeq = recoverySeq
 			}
 		}
-		if result.CompletedResponse && !result.SkipQuotaObservation && !isDisabled && !wasTerminalUnauthorized && !(auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now)) && !retainModelCooldown && !retainAuthCooldown && !retainCredentialRetry && !retainCredentialQuota {
+		if result.CompletedResponse && !result.SkipQuotaObservation && !isDisabled && !wasTerminalUnauthorized && !(auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now)) && !retainCooldown {
 			auth.InferenceVerified = true
 			auth.LastInferenceVerifiedAt = now
 			effect.appliedVerification = true
@@ -4979,6 +4983,9 @@ var (
 )
 
 func isKnownSafeOAuthErrorCode(code string) bool {
+	if chatGPTQuotaCode(code) {
+		return true
+	}
 	switch strings.ToLower(strings.TrimSpace(code)) {
 	case "refresh_outcome_unknown",
 		"refresh_token_reused",
@@ -4991,7 +4998,6 @@ func isKnownSafeOAuthErrorCode(code string) bool {
 		"invalid_request_error",
 		"unauthorized",
 		"rate_limit_exceeded",
-		"insufficient_quota",
 		"billing_hard_limit_reached",
 		"account_deactivated",
 		claudeAccountOnHoldCode,
