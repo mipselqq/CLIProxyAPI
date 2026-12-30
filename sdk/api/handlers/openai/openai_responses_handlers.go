@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
@@ -31,6 +32,7 @@ import (
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/common"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
 
@@ -1682,6 +1684,20 @@ func (h *OpenAIResponsesAPIHandler) logResponsesStreamError(c *gin.Context, fram
 	})
 }
 
+func codexUsageLimitMessage(reset time.Time) string {
+	local := reset.Local()
+	suffix := "th"
+	switch local.Day() {
+	case 1, 21, 31:
+		suffix = "st"
+	case 2, 22:
+		suffix = "nd"
+	case 3, 23:
+		suffix = "rd"
+	}
+	return "You’ve hit your usage limit. Try again at " + local.Format("Jan 2") + suffix + local.Format(", 2006 3:04 PM") + "."
+}
+
 func (h *OpenAIResponsesAPIHandler) forwardResponsesStream(c *gin.Context, flusher http.Flusher, cancel func(error), data <-chan []byte, errs <-chan *interfaces.ErrorMessage, framer *responsesSSEFramer) {
 	if framer == nil {
 		framer = &responsesSSEFramer{}
@@ -1732,7 +1748,17 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesStream(c *gin.Context, flush
 		if origSeq := ojson.Get(errText, "sequence_number"); origSeq.Exists() {
 			seq = int(origSeq.Int())
 		}
-		if isCodexResponsesClientRequest(c, h.codexExtraUserAgents()...) {
+		codexClient := framer.isCodexClient
+		if status == http.StatusTooManyRequests && (codexClient || strings.EqualFold(c.GetHeader("Originator"), "T3 Code")) {
+			if reset, ok := coreauth.PoolCooldownResetDeadline(errMsg.Error); ok && coreauth.SafeResponseHeaders(errMsg.Error).Get("X-Codex-Primary-Reset-At") != "" {
+				codexClient = true
+				doc := ojson.NewDocString(errText)
+				_ = doc.Set("error.code", "rate_limit_exceeded")
+				_ = doc.Set("error.message", codexUsageLimitMessage(reset))
+				errText = doc.String()
+			}
+		}
+		if codexClient {
 			chunk := handlers.BuildOpenAIResponsesStreamFailedChunk(status, errText, seq)
 			_, _ = fmt.Fprintf(c.Writer, "\nevent: response.failed\ndata: %s\n\n", string(chunk))
 			return

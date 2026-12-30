@@ -15,12 +15,14 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	runtimeexecutor "github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
 
 type issue9365Upstream429 struct {
@@ -59,6 +61,104 @@ func (e *issue9365CodexMockExecutor) Refresh(_ context.Context, auth *coreauth.A
 
 func (e *issue9365CodexMockExecutor) HttpRequest(_ context.Context, _ *coreauth.Auth, _ *http.Request) (*http.Response, error) {
 	return nil, nil
+}
+
+func TestResponsesCodexQuotaSignal(t *testing.T) {
+	const sharingError = `{"error":{"type":"invalid_request_error","code":"subscription_sharing_usage_limit_exceeded","message":"Subscription Sharing usage limit"}}`
+	const codexError = `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`
+	for _, test := range []struct {
+		name     string
+		first    string
+		last     string
+		wantWait time.Duration
+	}{
+		{"codex", codexError, codexError, 12 * time.Minute},
+		{"chatgpt_last", codexError, sharingError, 12 * time.Minute},
+		{"codex_last", sharingError, codexError, 3 * time.Hour},
+		{"chatgpt_only", "", sharingError, 5*time.Hour + time.Minute},
+		{"transient_sibling", `{"error":{"code":"rate_limit_exceeded"}}`, sharingError, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			model := "gpt-quota-" + test.name
+			manager := coreauth.NewManager(nil, &coreauth.RoundRobinSelector{}, nil)
+			manager.SetRetryConfig(0, 0, 0)
+			attempts := 0
+			manager.RegisterExecutor(&issue9365CodexMockExecutor{errFn: func() error {
+				attempts++
+				return issue9365Upstream429{body: test.last, retryAfter: 3 * time.Hour}
+			}})
+			reg := registry.GetGlobalRegistry()
+			for _, suffix := range []string{"a", "b"} {
+				if suffix == "a" && test.first == "" {
+					continue
+				}
+				id := model + suffix
+				account := &coreauth.Auth{ID: id, Provider: "codex", Status: coreauth.StatusActive, Attributes: map[string]string{"api_key": "test"}}
+				if suffix == "b" && test.last == sharingError || suffix == "a" && test.first == sharingError {
+					account.Attributes = nil
+					account.Metadata = map[string]any{"login_method": "chatgpt", "use_siwc": true, "siwc": map[string]any{"access_token": "test"}}
+				}
+				reg.RegisterClient(id, "codex", []*registry.ModelInfo{{ID: model}})
+				t.Cleanup(func() { reg.UnregisterClient(id) })
+				if _, err := manager.Register(t.Context(), account); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wait := 12 * time.Minute
+			if test.first != "" {
+				manager.MarkResult(t.Context(), coreauth.Result{
+					AuthID: model + "a", Model: model, Provider: "codex", CredentialScope: true, RetryAfter: &wait,
+					Error: &coreauth.Error{Code: "force_cooldown", HTTPStatus: 429, Message: test.first},
+				})
+			}
+			handler := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager))
+			for _, stream := range []bool{true, true, false} {
+				rec := httptest.NewRecorder()
+				ctx, _ := gin.CreateTestContext(rec)
+				ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(fmt.Sprintf(`{"model":%q,"input":"hi","stream":%t}`, model, stream)))
+				ctx.Request.Header.Set("Content-Type", "application/json")
+				ctx.Request.Header.Set("User-Agent", "T3 Code/0.180.0")
+				ctx.Request.Header.Set("Originator", "T3 Code")
+				handler.Responses(ctx)
+				body := rec.Body.String()
+				limit := ojson.Get(body, "error.type").String() == "usage_limit_reached"
+				if rec.Code != 429 || limit != (test.wantWait > 0) || attempts != 1 {
+					t.Fatalf("attempts=%d status=%d body=%s", attempts, rec.Code, body)
+				}
+				if (rec.Header().Get("X-Codex-Primary-Used-Percent") == "100") != limit {
+					t.Fatalf("unexpected limit headers: %v", rec.Header())
+				}
+				if limit {
+					delay := ojson.Get(body, "error.resets_in_seconds").Int()
+					reset := ojson.Get(body, "error.resets_at").Int() - time.Now().Unix()
+					want := int64(test.wantWait / time.Second)
+					if delay < want-2 || delay > want || reset < delay-1 || reset > delay+1 || rec.Header().Get("Retry-After") != strconv.FormatInt(delay, 10) || rec.Header().Get("X-Codex-Primary-Reset-At") != ojson.Get(body, "error.resets_at").String() {
+						t.Fatalf("inconsistent pool reset: %s retry=%s", body, rec.Header().Get("Retry-After"))
+					}
+				}
+			}
+			if test.wantWait == 0 {
+				return
+			}
+			cause := manager.ReconcilePoolCooldownTerminalError(t.Context(), []string{"codex"}, model, coreexecutor.Options{SourceFormat: translator.FormatOpenAIResponse}, model+"b", issue9365Upstream429{body: test.last, retryAfter: 3 * time.Hour})
+			rec := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(rec)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			ctx.Request.Header.Set("Originator", "T3 Code")
+			streamErr := make(chan *interfaces.ErrorMessage, 1)
+			streamErr <- &interfaces.ErrorMessage{StatusCode: 429, Error: cause}
+			close(streamErr)
+			handler.forwardResponsesStream(ctx, rec, func(error) {}, make(chan []byte), streamErr, nil)
+			_, data, ok := strings.Cut(rec.Body.String(), "data: ")
+			if !ok {
+				t.Fatalf("missing SSE data: %s", rec.Body.String())
+			}
+			frame := strings.TrimSpace(data)
+			if ojson.Get(frame, "type").String() != "response.failed" || ojson.Get(frame, "response.error.code").String() != "rate_limit_exceeded" || !strings.Contains(ojson.Get(frame, "response.error.message").String(), "Try again at ") {
+				t.Fatalf("missing streamed quota signal: %s", frame)
+			}
+		})
+	}
 }
 
 func TestResponsesLastActiveCodexCredentialReportsEarliestPoolReset(t *testing.T) {

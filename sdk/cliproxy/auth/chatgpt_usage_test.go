@@ -73,8 +73,23 @@ func TestChatGPTQuotaFollowsCompletedGeneration(t *testing.T) {
 	failure.Error = &auth.Error{Code: "force_cooldown", HTTPStatus: 429, Message: message}
 	manager.MarkResult(t.Context(), failure)
 	check(100)
+	initial, _ := manager.GetByID(account.ID)
+	first, err := time.Parse(time.RFC3339Nano, initial.Metadata["chatgpt_quota_exhausted_at"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRetry := first.Add(5*time.Hour + time.Minute)
+	if !initial.Quota.NextRecoverAt.Equal(wantRetry) {
+		t.Fatalf("cooldown = %s, want %s", initial.Quota.NextRecoverAt, wantRetry)
+	}
+	manager.MarkResult(t.Context(), failure)
 	reload()
 	check(100)
+	reloaded, _ := manager.GetByID(account.ID)
+	window := reloaded.ChatGPTUsage(time.Now()).RateLimit["primary_window"]
+	if reloaded.Metadata["chatgpt_quota_exhausted_at"] != initial.Metadata["chatgpt_quota_exhausted_at"] || window.ResetAt != wantRetry.Add(time.Second-time.Nanosecond).Unix() {
+		t.Fatalf("repeated quota failure changed first deadline: %v", window)
+	}
 	failure.Error = &auth.Error{Code: "server_error", HTTPStatus: 503}
 	manager.MarkResult(t.Context(), failure)
 	check(100)
@@ -90,4 +105,8 @@ func TestChatGPTQuotaFollowsCompletedGeneration(t *testing.T) {
 	check(99)
 	reload()
 	check(99)
+	recovered, _ := manager.GetByID(account.ID)
+	if recovered.Metadata["chatgpt_quota_exhausted_at"] != nil || recovered.Metadata["chatgpt_quota_retry_at"] != nil {
+		t.Fatal("successful generation did not clear retry state")
+	}
 }

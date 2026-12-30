@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"context"
+	"errors"
 	"math"
 	"net/http"
 	"strconv"
@@ -10,7 +12,13 @@ import (
 	"github.com/MoeForge/moego/ojson"
 )
 
-const chatGPTQuotaExhaustedKey = "chatgpt_quota_exhausted"
+const (
+	chatGPTQuotaExhaustedKey = "chatgpt_quota_exhausted"
+	chatGPTQuotaFirstKey     = "chatgpt_quota_exhausted_at"
+	chatGPTQuotaRetryKey     = "chatgpt_quota_retry_at"
+	chatGPTQuotaModelKey     = "chatgpt_quota_model"
+	chatGPTQuotaInterval     = 5*time.Hour + time.Minute
+)
 
 type ChatGPTUsageWindow struct {
 	UsedPercent        float64 `json:"used_percent"`
@@ -47,17 +55,68 @@ func chatGPTQuotaError(failure *Error) bool {
 	return false
 }
 
-func (auth *Auth) recordChatGPTQuota(result Result) {
+func (auth *Auth) chatGPTQuotaRetryAt() time.Time {
+	if auth == nil || auth.Metadata[chatGPTQuotaExhaustedKey] != true || !IsChatGPTLogin(auth) {
+		return time.Time{}
+	}
+	if retry, ok := parseTimeValue(auth.Metadata[chatGPTQuotaRetryKey]); ok {
+		return retry
+	}
+	if first, ok := parseTimeValue(auth.Metadata[chatGPTQuotaFirstKey]); ok {
+		return first.Add(chatGPTQuotaInterval)
+	}
+	return time.Time{}
+}
+
+func (auth *Auth) recordChatGPTQuota(result *Result, now time.Time) {
 	if result.SkipQuotaObservation || result.stateOnly || !IsChatGPTLogin(auth) {
 		return
 	}
 	if result.Success {
 		if result.CompletedResponse && auth.Metadata[chatGPTQuotaExhaustedKey] == true {
 			auth.Metadata[chatGPTQuotaExhaustedKey] = false
+			delete(auth.Metadata, chatGPTQuotaFirstKey)
+			delete(auth.Metadata, chatGPTQuotaRetryKey)
+			delete(auth.Metadata, chatGPTQuotaModelKey)
 		}
 	} else if chatGPTQuotaError(result.Error) {
+		retry := auth.chatGPTQuotaRetryAt()
+		if retry.IsZero() {
+			auth.Metadata[chatGPTQuotaFirstKey] = now.UTC().Format(time.RFC3339Nano)
+		}
+		if !retry.After(now) {
+			retry = now.Add(chatGPTQuotaInterval)
+			auth.Metadata[chatGPTQuotaRetryKey] = retry.UTC().Format(time.RFC3339Nano)
+			auth.Metadata[chatGPTQuotaModelKey] = result.Model
+		}
 		auth.Metadata[chatGPTQuotaExhaustedKey] = true
+		wait := retry.Sub(now)
+		result.RetryAfter = &wait
+		result.CredentialScope = true
 	}
+}
+
+func (manager *Manager) probeChatGPTQuota(ctx context.Context, id string, epoch uint64, now time.Time) {
+	account, ok := manager.GetByID(id)
+	if !ok || isAuthDisabled(account) || account.RequiresSignIn || account.RegistrationEpoch != epoch {
+		return
+	}
+	due := account.chatGPTQuotaRetryAt()
+	if due.IsZero() || due.After(now) || ctx.Err() != nil {
+		return
+	}
+	model, _ := account.Metadata[chatGPTQuotaModelKey].(string)
+	updated, err := manager.VerifyInference(ctx, id, model)
+	if err == nil || ctx.Err() != nil || updated == nil || !updated.chatGPTQuotaRetryAt().Equal(due) {
+		return
+	}
+	_, _, _ = manager.Modify(ctx, id, epoch, func(current *Auth) error {
+		if !current.chatGPTQuotaRetryAt().Equal(due) {
+			return errors.New("ChatGPT quota changed during verification")
+		}
+		current.Metadata[chatGPTQuotaRetryKey] = now.Add(chatGPTQuotaInterval).UTC().Format(time.RFC3339Nano)
+		return nil
+	})
 }
 
 func (auth *Auth) ChatGPTUsage(now time.Time) ChatGPTUsage {
@@ -96,6 +155,9 @@ func (auth *Auth) ChatGPTUsage(now time.Time) ChatGPTUsage {
 		window := ChatGPTUsageWindow{UsedPercent: 99, LimitWindowSeconds: 7 * 24 * 3600}
 		if exhausted {
 			window.UsedPercent = 100
+			if retry := auth.chatGPTQuotaRetryAt(); retry.After(now) {
+				window.ResetAt = poolCooldownDeadlineUnixSeconds(retry)
+			}
 		}
 		usage.RateLimit["primary_window"] = window
 	}

@@ -3661,11 +3661,27 @@ func routeProvidersFromContext(ctx context.Context) []string {
 
 type poolAvailabilitySnapshot struct {
 	earliest          time.Time
+	codexQuotaCount   int
 	hasUnblocked      bool
 	hasOtherUnblocked bool
 	hasQuotaCooldown  bool
 	totalCandidates   int
 	otherCandidates   int
+}
+
+func codexUsageLimitActive(auth *Auth, model string, now time.Time) bool {
+	if auth.chatGPTQuotaRetryAt().After(now) {
+		return true
+	}
+	if auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) && chatGPTQuotaError(auth.LastError) {
+		return true
+	}
+	state := existingModelState(auth, model)
+	return state != nil && state.Quota.Exceeded && state.Quota.NextRecoverAt.After(now) && chatGPTQuotaError(state.LastError)
+}
+
+func (snap poolAvailabilitySnapshot) codexExhausted() bool {
+	return !snap.hasUnblocked && snap.totalCandidates > 0 && snap.codexQuotaCount == snap.totalCandidates
 }
 
 func (m *Manager) inspectPoolAvailabilityForModelAt(
@@ -3754,6 +3770,9 @@ func (m *Manager) inspectPoolAvailabilityForModelAt(
 		}
 		if reason == blockReasonCooldown {
 			snap.hasQuotaCooldown = true
+			if opts.SourceFormat == translator.FormatOpenAIResponse && providerKey == "codex" && next.After(now) && codexUsageLimitActive(candidate, checkModel, now) {
+				snap.codexQuotaCount++
+			}
 		}
 		// Count every timed auto-recovery toward the pool's earliest reset,
 		// including transient non-cooldown blocks (e.g. a short capacity 429
@@ -3775,6 +3794,10 @@ func (m *Manager) inspectPoolAvailabilityForModelAt(
 //   - ok: true when no candidate is available and at least one is in a timed cooldown
 func (m *Manager) earliestPoolCooldownForModelAt(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, now time.Time) (earliest time.Time, hasUnblocked bool, ok bool) {
 	snap := m.inspectPoolAvailabilityForModelAt(ctx, providers, model, opts, now, nil, false)
+	return snap.cooldown()
+}
+
+func (snap poolAvailabilitySnapshot) cooldown() (time.Time, bool, bool) {
 	if snap.hasUnblocked {
 		return time.Time{}, true, false
 	}
@@ -3816,6 +3839,16 @@ func (m *Manager) annotatePoolCooldownTerminalErrorWithAttemptedAt(ctx context.C
 	}
 	switch statusCodeFromError(lastErr) {
 	case http.StatusTooManyRequests:
+		snap := m.inspectPoolAvailabilityForModelAt(ctx, providers, model, opts, now, nil, false)
+		if snap.codexExhausted() {
+			pool := snap
+			if pinnedAuthIDFromMetadata(opts.Metadata) != "" {
+				pool = m.inspectPoolAvailabilityForModelAt(ctx, providers, model, opts, now, nil, true)
+			}
+			if pool.codexExhausted() {
+				return &poolCooldownTerminalError{cause: lastErr, deadline: pool.earliest, codexUsageLimit: true}
+			}
+		}
 		var marker interface{ IsModelCooldown() bool }
 		if errors.As(lastErr, &marker) && marker != nil && marker.IsModelCooldown() {
 			return lastErr
@@ -3824,7 +3857,7 @@ func (m *Manager) annotatePoolCooldownTerminalErrorWithAttemptedAt(ctx context.C
 		if errors.As(lastErr, &existing) && existing != nil {
 			return lastErr
 		}
-		deadline, hasUnblocked, ok := m.earliestPoolCooldownForModelAt(ctx, providers, model, opts, now)
+		deadline, hasUnblocked, ok := snap.cooldown()
 		if hasUnblocked {
 			return lastErr
 		}
@@ -3933,6 +3966,9 @@ func (m *Manager) reconcilePoolCooldownTerminalErrorAt(ctx context.Context, prov
 	snap := m.inspectPoolAvailabilityForModelAt(ctx, providers, model, opts, now, excluded, true)
 	if snap.totalCandidates == 0 {
 		return err
+	}
+	if snap.codexExhausted() {
+		return &poolCooldownTerminalError{cause: err, deadline: snap.earliest, codexUsageLimit: true}
 	}
 	deadline := snap.earliest
 	hasQuota := snap.hasQuotaCooldown

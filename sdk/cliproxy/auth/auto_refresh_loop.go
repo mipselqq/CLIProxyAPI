@@ -31,6 +31,7 @@ type authAutoRefreshLoop struct {
 
 type authRefreshJob struct {
 	id                string
+	quotaProbe        bool
 	registrationEpoch uint64
 	pendingUntil      time.Time
 	loop              *authAutoRefreshLoop
@@ -102,6 +103,10 @@ func (l *authAutoRefreshLoop) worker(ctx context.Context) {
 			if release, ok := l.manager.beginAutoRefreshJob(ctx, job); ok {
 				func() {
 					defer release()
+					if job.quotaProbe {
+						l.manager.probeChatGPTQuota(ctx, job.id, job.registrationEpoch, time.Now())
+						return
+					}
 					refreshCtx := withAutoRefreshPersistDone(withBackgroundRefresh(ctx), release)
 					_, _ = l.manager.refreshAuthForRequestAtEpoch(refreshCtx, job.id, "", job.registrationEpoch)
 				}()
@@ -280,6 +285,8 @@ func (l *authAutoRefreshLoop) handleDueAuth(ctx context.Context, now time.Time, 
 	}
 	next, shouldSchedule := manager.nextRefreshCheckAt(now, auth, l.interval)
 	shouldRefresh := manager.shouldRefresh(auth, now)
+	probeAt := auth.chatGPTQuotaRetryAt()
+	quotaProbe := !shouldRefresh && !probeAt.IsZero() && !probeAt.After(now) && !isAuthDisabled(auth) && !auth.RequiresSignIn
 	exec, _ := manager.executorLocked(executorKeyFromAuth(auth))
 	hasExecutor := exec != nil
 	if !hasExecutor && shouldSchedule && shouldRefresh {
@@ -294,7 +301,7 @@ func (l *authAutoRefreshLoop) handleDueAuth(ctx context.Context, now time.Time, 
 		return
 	}
 
-	if !shouldRefresh {
+	if !shouldRefresh && !quotaProbe {
 		if !next.After(now) {
 			delay := l.interval
 			if delay <= 0 {
@@ -328,6 +335,7 @@ func (l *authAutoRefreshLoop) handleDueAuth(ctx context.Context, now time.Time, 
 		return
 	}
 
+	job.quotaProbe = quotaProbe
 	if ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
@@ -409,6 +417,11 @@ func (l *authAutoRefreshLoop) remove(authID string) {
 
 func (m *Manager) nextRefreshCheckAt(now time.Time, auth *Auth, interval time.Duration) (time.Time, bool) {
 	check := m.antigravityRefreshPolicy(auth).CredentialCheck(auth, now, interval, true, m.refreshCapabilities(auth))
+	if !isAuthDisabled(auth) && !auth.RequiresSignIn && m.refreshJobs[auth.ID] == nil {
+		if retry := auth.chatGPTQuotaRetryAt(); !retry.IsZero() && (check.Next.IsZero() || retry.Before(check.Next)) {
+			return retry, true
+		}
+	}
 	return check.Next, !check.Next.IsZero()
 }
 

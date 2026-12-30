@@ -265,6 +265,16 @@ means 1% remaining, or 0% after an explicit quota error such as
 `subscription_sharing_usage_limit_exceeded`. The 0% estimate survives routing
 cooldowns and restarts until this account completes a generation successfully.
 An ordinary 429, token count, or quota refresh does not change this estimate.
+For standalone ChatGPT accounts, the first quota failure is saved as
+`chatgpt_quota_exhausted_at`. The proxy excludes the account from routing
+and schedules a minimal account-specific generation 5 hours and 1 minute later.
+If verification fails, the proxy keeps the original timestamp and schedules
+another attempt after the same interval. The estimated window's `reset_at`
+is the next check, not a guarantee of upstream recovery.
+
+When every eligible Codex account for a Responses request has a confirmed
+quota block, the proxy returns HTTP 429 with `error.type=usage_limit_reached`,
+`resets_at` and `resets_in_seconds` for the earliest account retry.
 The direct grant is never forwarded to the Codex usage or reset-credit APIs.
 
 To build the panel for the pinned Management Center v1.29.6 asset, run

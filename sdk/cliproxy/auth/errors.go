@@ -784,15 +784,29 @@ func (e *authUnavailableError) Headers() http.Header {
 // existing numeric JSON reset fields (resets_at / resets_in_seconds) to that
 // pool deadline.
 type poolCooldownTerminalError struct {
-	cause    error
-	deadline time.Time
+	cause           error
+	deadline        time.Time
+	codexUsageLimit bool
 }
 
 func (e *poolCooldownTerminalError) Error() string {
 	if e == nil || e.cause == nil {
 		return ""
 	}
-	return rewritePoolCooldownResetBody(e.cause.Error(), e.deadline, time.Now())
+	raw := e.cause.Error()
+	now := time.Now()
+	if e.codexUsageLimit {
+		doc := ojson.NewDocString(raw)
+		if !doc.Get("error").IsObject() {
+			doc = ojson.NewDocString(`{"error":{"message":"The usage limit has been reached"}}`)
+		}
+		if doc.Set("error.type", "usage_limit_reached") == nil &&
+			doc.Set("error.resets_at", poolCooldownDeadlineUnixSeconds(e.deadline)) == nil &&
+			doc.Set("error.resets_in_seconds", max(0, ceilRetryAfterSeconds(e.deadline.Sub(now)))) == nil {
+			return doc.String()
+		}
+	}
+	return rewritePoolCooldownResetBody(raw, e.deadline, now)
 }
 
 func poolCooldownDeadlineUnixSeconds(deadline time.Time) int64 {
@@ -971,7 +985,12 @@ func (e *poolCooldownTerminalError) SafeResponseHeaders() http.Header {
 	if e == nil || e.deadline.IsZero() {
 		return nil
 	}
-	return safeRetryAfterHeader(time.Until(e.deadline))
+	headers := safeRetryAfterHeader(time.Until(e.deadline))
+	if e.codexUsageLimit && headers != nil {
+		headers.Set("X-Codex-Primary-Used-Percent", "100")
+		headers.Set("X-Codex-Primary-Reset-At", strconv.FormatInt(poolCooldownDeadlineUnixSeconds(e.deadline), 10))
+	}
+	return headers
 }
 
 func (e *poolCooldownTerminalError) Headers() http.Header {

@@ -173,10 +173,9 @@ func (h *BaseAPIHandler) WriteErrorResponse(c *gin.Context, msg *interfaces.Erro
 		h.writeDirectErrorResponse(c, status, msg)
 		return
 	}
-	if msg != nil && msg.Error != nil {
-		for _, value := range coreauth.SafeResponseHeaders(msg.Error).Values("Retry-After") {
-			c.Writer.Header().Add("Retry-After", value)
-		}
+	safeHeaders := coreauth.SafeResponseHeaders(errCause)
+	for _, value := range safeHeaders.Values("Retry-After") {
+		c.Writer.Header().Add("Retry-After", value)
 	}
 	if msg != nil && PassthroughHeadersEnabled(h.CurrentConfig()) {
 		writeHeaders := func(headers http.Header, skipContentType bool) {
@@ -205,6 +204,17 @@ func (h *BaseAPIHandler) WriteErrorResponse(c *gin.Context, msg *interfaces.Erro
 		if msg.DirectResponse && len(msg.Headers) > 0 {
 			writeHeaders(FilterUpstreamHeaders(msg.Headers), true)
 		}
+	}
+
+	if reset := safeHeaders.Get("X-Codex-Primary-Reset-At"); status == http.StatusTooManyRequests && reset != "" && safeHeaders.Get("X-Codex-Primary-Used-Percent") == "100" {
+		headers := c.Writer.Header()
+		for key := range headers {
+			if strings.HasPrefix(strings.ToLower(key), "x-codex-primary-") || strings.HasPrefix(strings.ToLower(key), "x-codex-secondary-") {
+				delete(headers, key)
+			}
+		}
+		headers.Set("X-Codex-Primary-Used-Percent", "100")
+		headers.Set("X-Codex-Primary-Reset-At", reset)
 	}
 
 	errText := http.StatusText(status)

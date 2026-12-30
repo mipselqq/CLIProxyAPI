@@ -1230,6 +1230,9 @@ func isAuthBlockedForModelWithOptions(ctx context.Context, auth *Auth, model str
 	if hasUnauthorizedAuthFailure(auth) {
 		return true, blockReasonOther, time.Time{}
 	}
+	if retry := auth.chatGPTQuotaRetryAt(); retry.After(now) {
+		return true, blockReasonCooldown, retry
+	}
 	if !ignoreTokenExpiry {
 		if exp, ok := auth.AccessTokenExpirationTimeForRequest(ctx, clientHeaders...); ok && !exp.IsZero() && !exp.After(now) {
 			return true, blockReasonOther, time.Time{}

@@ -2900,7 +2900,7 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 	isDisabled := auth.Disabled || auth.Status == StatusDisabled
 	retainCooldown := retainModelCooldown || retainAuthCooldown || retainCredentialRetry || retainCredentialQuota
 	if !isDisabled && (!result.Success || !retainCooldown) {
-		auth.recordChatGPTQuota(result)
+		auth.recordChatGPTQuota(&result, now)
 	}
 	if result.Success {
 		recoverySeq := result.ExecutionSeq
@@ -3701,7 +3701,7 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 	}
 	effect.credentialScope = result.CredentialScope
 	_, revalidateQuota := DevinQuotaRevalidateAt(auth, now)
-	effect.recheckRefresh = revalidateQuota || effect.scheduleUnauthorizedRefresh || effect.terminalAntigravityGrant || wasDisabled != auth.Disabled
+	effect.recheckRefresh = revalidateQuota || !auth.chatGPTQuotaRetryAt().IsZero() || effect.scheduleUnauthorizedRefresh || effect.terminalAntigravityGrant || wasDisabled != auth.Disabled
 	return effect
 }
 
